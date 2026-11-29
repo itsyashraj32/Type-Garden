@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Type Garden</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Playfair+Display:wght@700&display=swap" rel="stylesheet">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;overscroll-behavior:none}
+#app{position:fixed;inset:0;cursor:text;font-family:'DM Mono',ui-monospace,monospace;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#inp{position:fixed;left:0;top:0;width:1px;height:1px;border:0;padding:0;opacity:0;font-size:16px;pointer-events:none}
+#bar{position:absolute;left:calc(24px + env(safe-area-inset-left));right:calc(24px + env(safe-area-inset-right));bottom:calc(20px + env(safe-area-inset-bottom));display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;font-size:12px;letter-spacing:.04em}
+#hints{display:flex;gap:20px;flex-wrap:wrap;opacity:.6}
+#ctrls{display:flex;gap:8px;align-items:center}
+#ctrls{flex-wrap:wrap}#fl{display:flex;gap:4px;flex-wrap:wrap}
+.fb{background:transparent;border:1px solid #3A3A3A;color:inherit;font:inherit;padding:7px 11px;border-radius:999px;cursor:pointer}
+#pal{display:flex;gap:6px;align-items:center;padding:4px 6px;border:1px solid #3A3A3A;border-radius:999px}
+.sw{width:22px;height:22px;padding:0;border-radius:50%;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:transform .15s}
+.sw:hover{transform:scale(1.15)}.sw i{width:10px;height:10px;border-radius:50%}
+#png{background:transparent;border:1px solid #3A3A3A;color:inherit;font:inherit;padding:8px 14px;border-radius:999px;cursor:pointer}
+#png:hover{border-color:currentColor}
+.t{display:none}@media (pointer:coarse){.m{display:none}.t{display:inline}}
+@media (max-width:600px){#hints{gap:12px;font-size:11px}#ctrls{flex:1 1 100%;justify-content:space-between}.sw{width:16px;height:16px}.sw i{width:7px;height:7px}}
+</style></head>
+<body>
+<div id="app">
+  <canvas id="cv"></canvas>
+  <input id="inp" aria-label="Type to grow a garden" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false">
+  <div id="bar">
+    <div id="hints"><span class="m">type to grow</span><span class="t">tap to type</span><span>space cuts</span><span class="m">backspace withers</span><span class="t">⌫ withers</span><span class="m">enter clears</span><span class="t">return clears</span></div>
+    <div id="ctrls"><div id="fl"></div><div id="pal"></div><button id="png">PNG</button></div>
+  </div>
+</div>
+<script>
+(() => {
+// ---------- settings: edit these to make it yours ----------
+const F = '"Playfair Display",Georgia,serif';
+const BOIL = true, RECOIL = 20, DENSITY = 1;
+// name, background, flower, stem & leaf, flower line, type
+const PAL = [
+ ['Rose noir','#000000','#FF1400','#3257FF','#FFB4A8','#FFFFFF'],['Paper','#F3EEE4','#FF3B1F','#1C2B8F','#FFD2C4','#111111'],
+ ['Midnight','#0D1B4C','#FF5A4E','#9FB4FF','#FFD6CF','#FFFFFF'],['Citrus','#0E1A12','#FF8A00','#1FA463','#FFE2B8','#FFF6E8'],
+ ['Orchid','#140A1F','#E63CFF','#2FB8A6','#F9D1FF','#FFFFFF'],['Moss','#133A2A','#FFB7C5','#7FD18B','#FFFFFF','#F6F1E7'],
+ ['Tomato','#FF1400','#FFF1E0','#0B0B0B','#FF1400','#000000'],['Butter','#FFE9A8','#E4002B','#0F5132','#FFC2C2','#1A1A1A'],
+ ['Blush','#FAD4D8','#C8102E','#274690','#FFE3E6','#1A1A1A'],['Mono','#000000','#F2F2F2','#6E6E6E','#000000','#FFFFFF']];
+const SENT = String.fromCharCode(0x200b);
+// filters: switch what grows. Toggle live from the bar, or change the defaults here
+const ON = { roses: true, life: true, moss: true, thorns: false, dark: false };
+const GREENS = ['#2E7D32','#4C9A3A','#7DB84A','#A6D45E'], MOSS = ['#3E6B28','#587F30','#7BA246','#A3C75A'], DEAD = '#5A4636';
+const shade = (hex, k) => { const n = parseInt(hex.slice(1), 16); return '#' + [16, 8, 0].map(sh => Math.round(((n >> sh) & 255) * k).toString(16).padStart(2, '0')).join(''); };
+const BG = i => ON.dark ? shade(PAL[i][1], 0.6) : PAL[i][1];
+const ecol = e => { const c = e.col; if (!c) return cc.blue; if (c === 'twig') return shade(cc.text, 0.5); if (c === 'dead') return DEAD; if (c[0] === 'g') { const v = GREENS[+c[1]]; return ON.dark ? shade(v, 0.55) : v; } return c; };
+
+const cv = document.getElementById('cv'), g = cv.getContext('2d'), inp = document.getElementById('inp');
+let W, H, dpr, letters = [], uid = 1, cache = {}, Sd = 0, St = 0, cx = 0, cy = 0, ctx_ = 0, cty = 0, wrapped = false;
+let pal = 0, lastKey = 0, mx = null, my = 0, cc, nowT = 0, kd = false, iv = SENT, composing = false, lt = 0;
+const t0 = performance.now(), fa = {};
+
+// ---------- math ----------
+const h = n => { const x = Math.sin(n) * 43758.5453; return x - Math.floor(x); };
+const spr = (t, k = 7, w = 16) => t <= 0 ? 0 : 1 - Math.exp(-t * k) * Math.cos(t * w);
+const eo = t => t <= 0 ? 0 : t >= 1 ? 1 : 1 - Math.pow(1 - t, 3);
+const rng = seed => { let s = seed | 0; return () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
+const bez = (a, b, c, d, n) => { const P = []; for (let i = 0; i <= n; i++) { const t = i / n, u = 1 - t; P.push([u*u*u*a[0] + 3*u*u*t*b[0] + 3*u*t*t*c[0] + t*t*t*d[0], u*u*u*a[1] + 3*u*u*t*b[1] + 3*u*t*t*c[1] + t*t*t*d[1]]); } return P; };
+const at = (P, u) => { const n = P.length, i = Math.min(n - 2, Math.max(1, Math.round(u * (n - 1)))); return [P[i], Math.atan2(P[i+1][1] - P[i-1][1], P[i+1][0] - P[i-1][0])]; };
+const jit = (id, f, amp) => amp ? [(h(id*1.37 + f*7.13)*2 - 1)*amp, (h(id*2.71 + f*3.11)*2 - 1)*amp, (h(id*5.3 + f*1.7)*2 - 1)*0.035] : [0, 0, 0];
+// smooth closed/open path through points (midpoint quadratic splines)
+const path = (c, p, closed) => {
+  const n = p.length; if (n < 2) return; const m = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  if (closed) { const s = m(p[n-1], p[0]); c.moveTo(s[0], s[1]); for (let i = 0; i < n; i++) { const q = m(p[i], p[(i+1) % n]); c.quadraticCurveTo(p[i][0], p[i][1], q[0], q[1]); } c.closePath(); }
+  else { c.moveTo(p[0][0], p[0][1]); for (let i = 1; i < n - 1; i++) { const q = m(p[i], p[i+1]); c.quadraticCurveTo(p[i][0], p[i][1], q[0], q[1]); } c.lineTo(p[n-1][0], p[n-1][1]); }
+};
+const backend = g => ({
+  fill: (p, col) => { g.beginPath(); path(g, p, true); g.fillStyle = col; g.fill(); },
+  stroke: (p, col, w) => { g.beginPath(); path(g, p, false); g.strokeStyle = col; g.lineWidth = w; g.lineCap = 'round'; g.lineJoin = 'round'; g.stroke(); },
+  rect: (x, y, w, hh, col) => { g.fillStyle = col; g.fillRect(x, y, w, hh); },
+  text: (ch, x, y, S, col) => { g.font = `700 ${S}px ${F}`; g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.fillStyle = col; g.fillText(ch, x, y); }
+});
+const vine = (base, dir, len, amp, waves, ph, bend, n) => {
+  n = n || 40; const P = [[base[0], base[1]]], step = len / n; let x = base[0], y = base[1];
+  for (let i = 1; i <= n; i++) { const u = i / n, a = dir + bend * u + amp * Math.sin(u * Math.PI * waves + ph) * Math.min(1, u * 3); x += Math.cos(a) * step; y += Math.sin(a) * step; P.push([x, y]); }
+  return P;
+};
+const curl = (P, sign, rad) => {
+  const n = P.length, e = P[n-1], a = Math.atan2(e[1] - P[n-2][1], e[0] - P[n-2][0]);
+  const c = [e[0] - Math.sin(a) * sign * rad, e[1] + Math.cos(a) * sign * rad], a0 = Math.atan2(e[1] - c[1], e[0] - c[0]);
+  for (let i = 1; i <= 14; i++) { const u = i / 14, t = a0 + sign * u * Math.PI * 1.6, rr = rad * (1 - 0.5 * u); P.push([c[0] + Math.cos(t) * rr, c[1] + Math.sin(t) * rr]); }
+  return P;
+};
+// where a stem passes in front of / behind the letter
+const weave = (r, startLayer) => {
+  const cuts = [], nc = 1 + Math.floor(r() * 3); for (let i = 0; i < nc; i++) cuts.push(0.15 + r() * 0.7); cuts.sort((a, b) => a - b);
+  const segs = []; let u0 = 0, layer = startLayer;
+  for (const c of cuts) { if (c <= u0) continue; segs.push({ u0, u1: c, layer }); if (r() < 0.3) u0 = Math.min(0.98, c + 0.02 + r() * 0.03); else u0 = c; layer = 1 - layer; }
+  segs.push({ u0, u1: 1, layer }); return segs;
+};
+const layerAt = (segs, u) => { for (const s of segs) if (u >= s.u0 && u <= s.u1) return s.layer; return segs[segs.length - 1].layer; };
+
+// ---------- layout ----------
+const mw = ch => { if (cache[ch] != null) return cache[ch]; g.font = `700 100px ${F}`; let w = g.measureText(ch).width / 100; if (ch === ' ') w *= 1.4; return (cache[ch] = w); };
+function layoutCore(A, W, H, prevWrapped) {
+  const maxW = W * 0.8, S0 = H * 0.28, LH = 2.1, ws = A.map(l => mw(l.ch)), words = []; let cur = null;
+  A.forEach((l, i) => { if (l.ch === ' ') { if (cur) { words.push(cur); cur = null; } words.push({ sp: true, idx: [i] }); } else { if (!cur) cur = { idx: [] }; cur.idx.push(i); } });
+  if (cur) words.push(cur);
+  const lineW = (li, S) => { let e = li.length; while (e > 0 && A[li[e-1]].ch === ' ') e--; let w = 0; for (let k = 0; k < e; k++) w += ws[li[k]]; return w * S; };
+  const wrap = S => { const lines = [[]]; let lw = 0; for (const w of words) { const ww = w.idx.reduce((s, i) => s + ws[i], 0) * S; if (!w.sp && lw > 0 && lw + ww > maxW) { lines.push([]); lw = 0; } lines[lines.length - 1].push(...w.idx); lw += ww; } return lines; };
+  let lines = [A.map((_, i) => i)]; const unit = lineW(lines[0], 1);
+  let S = unit > 0 ? Math.min(S0, maxW / unit) : S0;
+  const multi = words.filter(w => !w.sp).length > 1;
+  let wr = multi && (S < H * 0.1 || (prevWrapped && S < H * 0.14));
+  if (wr) {
+    let lo = H * 0.03, hi = H * 0.15;
+    for (let k = 0; k < 22; k++) { const mid = (lo + hi) / 2, ls = wrap(mid); if (ls.every(li => lineW(li, mid) <= maxW) && ls.length * LH * mid <= H * 0.82) lo = mid; else hi = mid; }
+    S = lo; lines = wrap(S); if (lines.length < 2) wr = false;
+  }
+  const n = lines.length, lh = LH * S;
+  lines.forEach((li, k) => { let x = W / 2 - lineW(li, S) / 2; const y = H / 2 + (k - (n - 1) / 2) * lh + 0.33 * S; li.forEach(i => { const l = A[i], w = ws[i] * S; l.tx = x + w / 2; l.ty = y; l.tw = w; x += w; }); });
+  return { S, wrapped: wr };
+}
+function layout(snap) {
+  if (!W) return; const A = letters.filter(l => !l.dead), res = layoutCore(A, W, H, wrapped);
+  wrapped = res.wrapped; A.forEach(l => { if (l.x == null) { l.x = l.tx; l.y = l.ty; } });
+  const S = res.S, last = A[A.length - 1]; St = S;
+  ctx_ = last ? last.tx + last.tw / 2 + 0.07 * S : W / 2; cty = last ? last.ty - 0.33 * S : H / 2;
+  if (snap || !Sd) { Sd = S; cx = ctx_; cy = cty; A.forEach(l => { l.x = l.tx; l.y = l.ty; }); }
+}
+function resize() {
+  const r = cv.getBoundingClientRect(); dpr = window.devicePixelRatio || 1; if (!r.width) return;
+  W = r.width; H = r.height; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); layout(true);
+}
+
+// ---------- growth ----------
+const wordParams = ws => { const r = rng(ws * 7 + 13), d = DENSITY;
+  return { roseP: 0.3 + r() * 0.3, leafy: (0.6 + r() * 0.8) * d, dens: d, lean: (r() - 0.5) * 0.6, big: 0.85 + r() * 0.45, curvy: 0.8 + r() * 0.6, bridgeP: Math.min(0.95, (0.45 + r() * 0.35) * d), w: 0.5 }; };
+function grow(r, E, nid, p, o) {
+  let tip = o.tip || (r() < p.roseP ? 'rose' : r() < 0.45 ? 'fan' : r() < 0.6 ? 'leaf' : 'curl');
+  if (tip === 'rose' && !ON.roses) tip = r() < 0.5 ? 'fan' : 'leaf';
+  const lc = () => ON.dark && r() < 0.55 ? 'dead' : ON.life ? 'g' + Math.floor(r() * 4) : null;
+  let P = o.pts || vine(o.base, o.dir, o.len, (0.35 + r() * 0.45) * p.curvy, 1 + r() * 1.6, r() * 6.28, (r() - 0.5) * 1.2, 40);
+  if (tip === 'curl') P = curl(P, r() < 0.5 ? -1 : 1, 0.05 + r() * 0.05);
+  const segs = weave(r, o.layer0 != null ? o.layer0 : (r() < 0.5 ? 0 : 1)), dur = Math.max(320, (o.len || 0.8) * 620), thorns = [], nt = ON.thorns ? 3 + Math.floor(r() * 5) : Math.floor(r() * 2.5);
+  for (let i = 0; i < nt; i++) thorns.push({ u: 0.15 + r() * 0.65, s: r() < 0.5 ? -1 : 1, z: ON.thorns ? 2.4 : 1 });
+  const sid = nid(); E.push({ t: 'stem', id: sid, pts: P, segs, d0: o.d0, dur, w: o.depth ? 0.82 : 1, thorns, col: o.col || (ON.life ? 'g' + (sid % 2) : null) });
+  const nl = o.bare ? 0 : Math.floor(r() * 2.8 * p.leafy); let sd = r() < 0.5 ? -1 : 1;
+  for (let i = 0; i < nl; i++) { const u = 0.25 + r() * 0.6, [q, a] = at(P, u); sd = -sd;
+    E.push({ t: 'leaf', id: nid(), x: q[0], y: q[1], a: a + sd * (0.55 + r() * 0.5), L: (0.14 + r() * 0.2) * (o.depth ? 0.8 : 1), bend: (r() - 0.5) * 1.2, layer: layerAt(segs, u), d0: o.d0 + dur * u, col: lc() }); }
+  const [tp, ta] = at(P, 1), td = o.d0 + dur * 0.8, tl = layerAt(segs, 1);
+  if (tip === 'rose') {
+    const R = (0.13 + r() * 0.15) * p.big * (o.depth ? 0.75 : 1);
+    const over = tp[1] > -0.78 && tp[1] < 0.05 && Math.abs(tp[0]) < p.w * 0.5; // a rose over the letter body mostly goes behind it
+    const layer = over ? (r() < 0.22 ? 1 : 0) : (r() < 0.6 ? 1 : tl);
+    E.push({ t: 'rose', id: nid(), x: tp[0], y: tp[1], R, rot: (r() - 0.5), ph1: r() * 6.28, ph2: r() * 6.28, turns: 1.8 + r(), layer, d0: td });
+    if (r() < 0.2) { const oo = ta + (r() < 0.5 ? 1 : -1) * 1.3; E.push({ t: 'rose', id: nid(), x: tp[0] + Math.cos(oo) * R * 1.4, y: tp[1] + Math.sin(oo) * R * 1.4, R: R * (0.6 + r() * 0.3), rot: (r() - 0.5) * 1.2, ph1: r() * 6.28, ph2: r() * 6.28, turns: 1.8 + r(), layer, d0: td + 120 }); }
+  } else if (tip === 'fan') {
+    const spread = 0.6 + r() * 0.3;
+    for (let j = 0; j < 2; j++) E.push({ t: 'leaf', id: nid(), x: tp[0], y: tp[1], a: ta + (j - 0.5) * spread, L: 0.2 + r() * 0.2, bend: (j - 0.5) * 0.8, layer: tl, d0: td + j * 60, col: lc() });
+  } else if (tip === 'leaf') E.push({ t: 'leaf', id: nid(), x: tp[0], y: tp[1], a: ta + (r() - 0.5) * 0.3, L: 0.16 + r() * 0.16, bend: r() - 0.5, layer: tl, d0: td, col: lc() });
+  if (!o.depth && r() < 0.3) { const u = 0.35 + r() * 0.35, [q, a] = at(P, u);
+    grow(r, E, nid, p, { base: q, dir: a + (r() < 0.5 ? -1 : 1) * (0.7 + r() * 0.4), len: (o.len || 0.8) * (0.35 + r() * 0.2), d0: o.d0 + dur * u, depth: 1, layer0: layerAt(segs, u) }); }
+}
+function fern(r, E, nid, o) {
+  const P = vine(o.base, o.dir, o.len, 0.25 + r() * 0.25, 1, r() * 6.28, (r() - 0.5) * 1.4, 30), dur = Math.max(320, o.len * 620), n = 9;
+  E.push({ t: 'stem', id: nid(), pts: P, segs: [{ u0: 0, u1: 1, layer: 1 }], d0: o.d0, dur, w: 0.55, thorns: [], col: 'g0' });
+  for (let i = 1; i <= n; i++) { const u = i / (n + 1) * 0.92 + 0.06, [q, a] = at(P, u), L = 0.17 * (1 - u * 0.7);
+    for (const sd of [-1, 1]) E.push({ t: 'leaf', id: nid(), x: q[0], y: q[1], a: a + sd * 1.05, L, bend: sd * 0.4, layer: 1, d0: o.d0 + dur * u + 30, col: 'g' + Math.floor(1 + r() * 3) }); }
+}
+function mossAt(r, E, nid, x, y, R, d0) {
+  const b = [], n = 7 + Math.floor(r() * 6);
+  for (let i = 0; i < n; i++) { const a = r() * 6.28, d = r() * R; b.push([Math.cos(a) * d, Math.sin(a) * d * 0.6 - r() * R * 0.4, R * (0.3 + r() * 0.45), Math.floor(r() * 4), r() * 6.28]); }
+  E.push({ t: 'moss', id: nid(), x, y, b, layer: 1, d0 });
+}
+function gen(l) {
+  const r = rng((l.ws ^ Math.imul(l.wi + 1, 2654435761)) + Math.floor(Math.random() * 1e6)), p = wordParams(l.ws), E = []; let k0 = 0; const nid = () => l.id * 100 + (k0++);
+  const w = mw(l.ch), inX = () => (r() - 0.5) * w * 0.7; p.w = w;
+  const nUp = 1 + (r() < 0.45 * p.dens ? 1 : 0);
+  for (let i = 0; i < nUp; i++) grow(r, E, nid, p, { base: [inX(), -r() * 0.3], dir: -Math.PI / 2 + p.lean * 0.5 + (r() - 0.5) * 0.7, len: 0.6 + r() * 0.5, d0: 40 + i * 130, tip: l.wi === 0 && i === 0 ? 'rose' : null });
+  if (r() < 0.4 * p.dens) grow(r, E, nid, p, { base: [inX(), -0.1 - r() * 0.35], dir: Math.PI / 2 + (r() - 0.5) * 0.8, len: 0.35 + r() * 0.35, d0: 160 });
+  if (l.prev && r() < p.bridgeP) { // a vine reaching back to the previous letter
+    const px = -(mw(l.prev.ch) + w) / 2, a = [inX(), -0.05 - r() * 0.55], b = [px + (r() - 0.5) * 0.25, -0.05 - r() * 0.55];
+    const bulge = (r() < 0.55 ? -1 : 1) * (0.4 + r() * 0.4), dx = b[0] - a[0];
+    let P = bez(a, [a[0] + dx * 0.15, a[1] + bulge], [b[0] - dx * 0.15, b[1] + bulge * 0.9], b, 40);
+    if (r() < 0.45) P = P.slice(0, Math.floor(P.length * (0.7 + r() * 0.2)));
+    grow(r, E, nid, p, { pts: P, len: Math.abs(dx) + Math.abs(bulge), d0: 90, tip: r() < 0.5 ? 'curl' : r() < 0.5 ? 'leaf' : 'rose' });
+  }
+  if (l.wi === 0) grow(r, E, nid, p, { base: [-w * 0.3, -0.15 - r() * 0.4], dir: Math.PI + (r() - 0.5) * 1.2, len: 0.45 + r() * 0.3, d0: 120, tip: 'curl' });
+  if (ON.life) { // ferns, and grass at the foot of the letter
+    const nf = 1 + Math.floor(r() * 2 * p.dens);
+    for (let i = 0; i < nf; i++) fern(r, E, nid, { base: [inX(), -0.02 - r() * 0.3], dir: -Math.PI / 2 + (r() - 0.5) * 1.9, len: 0.3 + r() * 0.35, d0: 150 + i * 110 });
+    const nb = 2 + Math.floor(r() * 3);
+    for (let i = 0; i < nb; i++) E.push({ t: 'leaf', id: nid(), x: (r() - 0.5) * w * 0.9, y: 0.02, a: -Math.PI / 2 + (r() - 0.5) * 1.5, L: 0.14 + r() * 0.2, bend: (r() - 0.5) * 1.4, layer: 1, d0: 60 + r() * 300, col: 'g' + Math.floor(r() * 4) });
+  }
+  if (ON.moss) { // clumps at the baseline and along the stems
+    const nm = 3 + Math.floor(r() * 3);
+    for (let i = 0; i < nm; i++) mossAt(r, E, nid, (r() - 0.5) * w * 0.95, -r() * 0.06, 0.07 + r() * 0.07, 200 + r() * 500);
+    const sts = E.filter(e => e.t === 'stem');
+    for (let i = 0; i < Math.min(sts.length, 3); i++) { const st = sts[i], [q] = at(st.pts, 0.3 + r() * 0.5); mossAt(r, E, nid, q[0], q[1], 0.04 + r() * 0.04, st.d0 + st.dur * 0.6); }
+  }
+  if (ON.thorns) for (let i = 0; i < 2; i++) grow(r, E, nid, p, { base: [inX(), -r() * 0.4], dir: -Math.PI / 2 + (r() - 0.5) * 2.4, len: 0.5 + r() * 0.5, d0: 100 + i * 140, tip: 'none', depth: 1, bare: 1 });
+  if (ON.dark) for (let i = 0; i < 2; i++) grow(r, E, nid, p, { base: [inX(), -r() * 0.4], dir: -Math.PI / 2 + (r() - 0.5) * 2.2, len: 0.5 + r() * 0.5, d0: 80 + i * 120, tip: 'none', depth: 1, bare: 1, col: 'twig' });
+  l.els = E; l.endEls = null;
+  const T = [], tr = rng(l.id * 977 + Math.floor(Math.random() * 1e6)); // the tendril that reaches out from the last letter of a word
+  grow(tr, T, () => l.id * 100 + 90 + T.length, p, { base: [w * 0.25, -0.1 - tr() * 0.45], dir: (tr() - 0.5) * 1.4, len: 0.45 + tr() * 0.25, d0: 0, tip: 'curl', depth: 1 });
+  l.tend = T.filter(e => e.t === 'stem').slice(0, 1);
+}
+function genEnd(l, rel) { // space was pressed: the word's last letter sends up a final burst
+  const r = rng(l.ws + l.wi * 31 + Math.floor(Math.random() * 1e6)), p = wordParams(l.ws), E = []; let k0 = 50; const nid = () => l.id * 100 + (k0++);
+  const w = mw(l.ch), n = 1 + Math.floor(r() * 2.5); p.w = w;
+  for (let i = 0; i < n; i++) grow(r, E, nid, p, { base: [(r() - 0.2) * w * 0.6, -r() * 0.5], dir: -Math.PI / 2 + 0.6 + (i - (n - 1) / 2) * 0.9 + (r() - 0.5) * 0.4, len: 0.4 + r() * 0.45, d0: rel + 40 + i * 90, depth: 1, tip: i === 0 || r() < 0.5 ? 'rose' : 'fan' });
+  l.endEls = E;
+}
+
+// ---------- drawing ----------
+function strokeRange(B, P, a, b, col, w) {
+  const n = P.length - 1, ia = a * n, ib = b * n;
+  const lerp = t => { const i = Math.min(n - 1, Math.floor(t)), f = t - i; return [P[i][0] + (P[i+1][0] - P[i][0]) * f, P[i][1] + (P[i+1][1] - P[i][1]) * f]; };
+  const pts = [lerp(ia)]; for (let i = Math.floor(ia) + 1; i < ib; i++) pts.push(P[i]); pts.push(lerp(ib));
+  if (pts.length >= 2) B.stroke(pts, col, w);
+}
+function thorn(B, P, u, s, S, z = 1) { const [p, a] = at(P, u), d = a + s * 2.3, L = S * 0.045 * z; B.stroke([p, [p[0] + Math.cos(d) * L, p[1] + Math.sin(d) * L]], cc.blue, S * 0.022 * (z > 1 ? 1.2 : 1)); }
+function leaf(B, bx, by, a, L, bend, col) {
+  if (L < 0.5) return; const ca = Math.cos(a), sa = Math.sin(a), px = -sa, py = ca;
+  const ax = u => { const b = Math.sin(Math.PI * u) * bend * 0.15 * L; return [bx + ca * u * L + px * b, by + sa * u * L + py * b]; };
+  const hw = u => L * 0.18 * Math.sin(Math.PI * Math.pow(u, 0.8)), N = 12, s1 = [], s2 = [];
+  for (let i = 0; i <= N; i++) { const u = i / N, c = ax(u), w = hw(u); s1.push([c[0] + px * w, c[1] + py * w]); s2.push([c[0] - px * w, c[1] - py * w]); }
+  const tip = ax(1), base = ax(0);
+  B.fill([base, ...s1.slice(1, N), tip, tip, ...s2.slice(1, N).reverse(), base], col || cc.blue);
+  if (L > 6) { const v = []; for (let i = 0; i <= 8; i++) v.push(ax(0.08 + 0.72 * i / 8)); B.stroke(v, cc.vein, Math.max(0.8, L * 0.03)); }
+}
+function rose(B, cx, cy, R, rot, e, a, tl) {
+  const cr = Math.cos(rot), sr = Math.sin(rot), tm = tl ? Math.hypot(tl[0], tl[1]) : 0, ux = tm ? tl[0] / tm : 0, uy = tm ? tl[1] / tm : 0, sq = -0.28 * tm;
+  const T = (x, y, z = 0) => { let dx = x * cr - y * sr, dy = x * sr + y * cr; if (tm) { const k = (dx * ux + dy * uy) * sq; dx += k * ux + tl[0] * R * z; dy += k * uy + tl[1] * R * z; } return [cx + dx, cy + dy]; };
+  // petals back to front: [cx, cy, rx, ry, angle, depth, edge]
+  const P = [[0,-0.36,0.56,0.54,0,0,0],[-0.5,-0.06,0.6,0.6,-0.35,0,0],[0.52,-0.06,0.6,0.6,0.35,0,0],[-0.42,0.3,0.62,0.48,0.2,0.12,1],[0.47,0.3,0.62,0.48,-0.2,0.12,1],[0.05,0.42,0.56,0.38,0,0.14,0]];
+  const lw = Math.max(0.8, R * 0.045), st = 85;
+  P.forEach((q, i) => {
+    const s = spr((a - i * st) / 1000, 8, 14); if (s <= 0.001) return;
+    const open = (1 - Math.min(1, s)) * (q[0] < 0 ? 0.5 : -0.5), ang = q[4] + open, ca = Math.cos(ang), sa = Math.sin(ang);
+    const pt = th => { const rr = 1 + 0.08 * Math.sin(3 * th + e.ph1 + i) + 0.04 * Math.sin(5 * th + e.ph2), lx = Math.cos(th) * q[2] * rr, ly = Math.sin(th) * q[3] * rr;
+      const px = q[0] + lx * ca - ly * sa, py = q[1] + lx * sa + ly * ca; return T((px) * s * R, (0.5 + (py - 0.5) * s) * R, q[5]); };
+    const pts = []; for (let k = 0; k < 26; k++) pts.push(pt(k / 26 * Math.PI * 2));
+    B.fill(pts, cc.red);
+    if (q[6] && R >= 12 && s > 0.4) { const arc = []; for (let k = 0; k <= 14; k++) arc.push(pt(Math.PI * (1.18 + 0.64 * k / 14))); strokeRange(B, arc, 0, Math.min(1, (s - 0.4) / 0.5), cc.line, lw * 0.8); }
+  });
+  const fr = eo((a - P.length * st - 80) / 520);
+  if (fr > 0 && R > 3) { // the spiral and the scallop drawn on once the petals are open
+    const sp = [], scl = [], turns = R < 20 ? Math.min(e.turns, 1.3) : R < 32 ? e.turns * 0.8 : e.turns;
+    for (let i = 0; i <= 70; i++) { const u = i / 70, th = e.ph1 + u * turns * Math.PI * 2, rr = R * (0.08 + 0.57 * u); sp.push(T(Math.cos(th) * rr * 1.05, Math.sin(th) * rr * 0.72 - 0.12 * R, 0.34 - 0.24 * u)); }
+    strokeRange(B, sp, 0, fr, cc.line, lw);
+    if (R >= 14) { for (let i = 0; i <= 36; i++) { const u = i / 36; scl.push(T((-0.72 + 1.5 * u) * R, 0.36 * R + 0.16 * R * Math.abs(Math.sin(u * Math.PI * 3)), 0.18)); } strokeRange(B, scl, 0, fr, cc.line, lw); }
+  }
+}
+// roses lean toward the pointer
+function faceTurn(e, x, y) {
+  let wx = 0, wy = 0;
+  if (mx != null) { const dx = mx - x, dy = my - y, d = Math.hypot(dx, dy), reach = 300;
+    if (d < reach && d > 0.001) { const w = 1 - d / reach, s = w * w * (3 - 2 * w) * Math.min(1, d / 40); wx = dx / d * s; wy = dy / d * s; } }
+  const c = fa[e.id] || [0, 0]; c[0] += (wx - c[0]) * 0.09; c[1] += (wy - c[1]) * 0.09; fa[e.id] = c; return c;
+}
+function wpt(st, l, x, y) {
+  if (l.birth != null) { // a little shake when the letter lands
+    const t = (nowT - l.birth) / 1000;
+    if (t > 0 && t < 2.5) { const hh = Math.max(0, (l.y - y) / st.S), dmp = Math.exp(-t * 3.2), dir = l.id % 2 ? 1 : -1; x += st.S * 0.07 * hh * dmp * Math.sin(t * 11) * dir; y += st.S * 0.035 * hh * dmp * Math.sin(t * 11 + 1.2); }
+  }
+  if (l.lean) { const hh = Math.min(2.5, Math.max(0, (l.y - y) / st.S)), f = hh * hh * 0.5 + hh * 0.5; x += l.lean[0] * st.S * 0.1 * f; y += l.lean[1] * st.S * 0.05 * f; }
+  return [x, y];
+}
+function drawStem(B, e, l, age, kk, st, f, amp, layer, frO) {
+  const S = st.S, fr = frO != null ? frO : eo((age - e.d0) / e.dur) * kk; if (fr <= 0) return;
+  const j = jit(e.id, f, amp), P = e.pts.map(p => wpt(st, l, l.x + p[0] * S + j[0], l.y + p[1] * S + j[1]));
+  for (const sg of e.segs) { if (sg.layer !== layer) continue; const b = Math.min(sg.u1, fr); if (b <= sg.u0) continue; strokeRange(B, P, sg.u0, b, ecol(e), S * 0.022 * (e.w || 1)); }
+  for (const th of e.thorns) if (fr > th.u && layerAt(e.segs, th.u) === layer) thorn(B, P, th.u, th.s, S, th.z);
+}
+function drawEl(B, e, l, age, kk, st, f, amp) {
+  const S = st.S, j = jit(e.id, f, amp), wx = (x, y) => wpt(st, l, l.x + x * S + j[0], l.y + y * S + j[1]);
+  if (e.t === 'leaf') { const sc = spr((age - e.d0) / 1000, 7, 15) * kk; if (sc <= 0) return; const p = wx(e.x, e.y); leaf(B, p[0], p[1], e.a + j[2], e.L * S * sc, e.bend, ecol(e)); }
+  else if (e.t === 'moss') {
+    const sc = spr((age - e.d0) / 1400, 5, 10) * kk; if (sc <= 0) return;
+    for (const q of e.b) { const p = wx(e.x + q[0] * sc, e.y + q[1] * sc), rr = q[2] * S * sc, pts = [];
+      for (let m = 0; m < 9; m++) { const th = m / 9 * 6.283; pts.push([p[0] + Math.cos(th) * rr * (1 + 0.18 * Math.sin(th * 3 + q[4])), p[1] + Math.sin(th) * rr * (0.85 + 0.15 * Math.cos(th * 2 + q[4]))]); }
+      B.fill(pts, ON.dark ? shade(MOSS[q[3]], 0.55) : MOSS[q[3]]); }
+  }
+  else { const a = age - e.d0; if (a < 0 || kk <= 0.001) return; const p = wx(e.x, e.y), tl = faceTurn(e, p[0], p[1]); rose(B, p[0], p[1], e.R * S * kk, e.rot + j[2] + tl[0] * 0.22, e, a, tl); }
+}
+function render(B, now, st) {
+  const S = st.S, L = letters, act = L.filter(l => !l.dead); nowT = now;
+  for (const l of L) { // letters lean toward the pointer, too
+    let tx = 0, ty = 0;
+    if (!l.dead && l.ch !== ' ' && mx != null) { const dx = mx - l.x, dy = my - (l.y - S * 0.6), d = Math.hypot(dx, dy), reach = Math.max(260, S * 3.2);
+      if (d < reach && d > 1) { const w = 1 - d / reach, s = w * w * (3 - 2 * w); tx = dx / d * s; ty = dy / d * s; } }
+    const c = l.lean || (l.lean = [0, 0]); c[0] += (tx - c[0]) * 0.07; c[1] += (ty - c[1]) * 0.07;
+  }
+  const f = BOIL ? Math.floor(now / 120) : 0, amp = BOIL ? Math.max(0.8, S * 0.01) : 0; // line boil: redrawn jitter, 8 fps
+  const kdf = l => l.dead ? 1 - eo((now - l.dead) / 260) : 1;
+  const draw = layer => { for (const l of L) {
+    if (l.ch === ' ' || !l.els) continue;
+    const age = now - l.birth, kk = kdf(l);
+    const each = e => { if (e.t === 'stem') drawStem(B, e, l, age, kk, st, f, amp, layer); else if (e.layer === layer) drawEl(B, e, l, age, kk, st, f, amp); };
+    l.els.forEach(each); if (l.endEls) l.endEls.forEach(each);
+    const i = act.indexOf(l), nx = i >= 0 ? act[i + 1] : null;
+    if (l.tend && (l.dead || !nx || nx.ch === ' ')) {
+      let fr = eo((now - l.tb - 150) / 450);
+      if (l.cut != null) fr *= 1 - eo((now - l.cut) / 150) * Math.min(0.85, RECOIL / (0.6 * S));
+      for (const e of l.tend) drawStem(B, e, l, age, kk, st, f, amp, layer, fr * kk);
+    }
+  } };
+  draw(0);
+  for (const l of L) if (l.ch !== ' ' && !l.dead) B.text(l.ch, l.x, l.y, S, cc.text);
+  draw(1);
+}
+function paint(now, caret) {
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = BG(pal); g.fillRect(0, 0, W, H);
+  const p = PAL[pal]; cc = { red: p[2], blue: p[3], line: p[4], text: p[5], vein: BG(pal) };
+  if (ON.dark) { cc.red = shade(p[2], 0.4); cc.blue = shade(p[3], 0.6); }
+  const B = backend(g); render(B, now, { S: Sd });
+  if (caret) { const S = Sd, on = now - lastKey < 500 || Math.floor(now / 530) % 2 === 0, hf = eo((now - t0) / 600);
+    if (on && hf > 0) { const hh = 0.8 * S * hf, w = Math.max(2, S * 0.03); B.rect(cx - w / 2, cy - hh / 2, w, hh, cc.text); } }
+}
+function frame() {
+  requestAnimationFrame(frame);
+  const now = performance.now(), dt = Math.min(64, now - (lt || now)); lt = now, k = 1 - Math.exp(-dt / 80);
+  Sd += (St - Sd) * k; cx += (ctx_ - cx) * k; cy += (cty - cy) * k;
+  for (const l of letters) if (!l.dead && l.tx != null) { l.x += (l.tx - l.x) * k; l.y += (l.ty - l.y) * k; }
+  letters = letters.filter(l => !(l.dead && now - l.dead > 300));
+  paint(now, true);
+}
+var k;
+
+// ---------- input ----------
+const mark = () => { lastKey = performance.now(); kd = true; setTimeout(() => { kd = false; }, 0); };
+function add(ch, now) {
+  const A = letters.filter(l => !l.dead), last = A[A.length - 1];
+  if (ch === ' ') { if (last && last.ch !== ' ') { last.cut = now; genEnd(last, now - last.birth); } letters.push({ ch: ' ', id: uid++, birth: now, els: [] }); layout(); return; }
+  const same = last && last.ch !== ' ';
+  const l = { ch, id: uid++, birth: now, tb: now, ws: same ? last.ws : Math.floor(Math.random() * 1e9), wi: same ? last.wi + 1 : 0, prev: same ? last : null };
+  gen(l); letters.push(l); layout();
+}
+function wither(now) {
+  const A = letters.filter(l => !l.dead), last = A[A.length - 1]; if (!last) return;
+  last.dead = now; const pv = A[A.length - 2]; if (pv && pv.ch !== ' ') { pv.cut = null; pv.endEls = null; pv.tb = now; } layout();
+}
+window.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); savePNG(); } return; }
+  if (e.target && e.target.tagName === 'BUTTON' && (e.key === 'Enter' || e.key === ' ')) return;
+  const now = performance.now();
+  if (e.key === 'Backspace') { e.preventDefault(); mark(); wither(now); return; }
+  if (e.key === 'Enter') { e.preventDefault(); mark(); letters = []; layout(); return; }
+  if (e.key.length !== 1) return; e.preventDefault(); mark(); add(e.key, now);
+});
+// phone keyboards often skip key events and write into the field: mirror it and apply the difference
+function inputDiff() {
+  if (kd) { iv = composing ? inp.value : SENT; if (!composing) inp.value = SENT; return; }
+  const old = iv == null ? SENT : iv, cur = inp.value; let p = 0; while (p < old.length && p < cur.length && old[p] === cur[p]) p++;
+  let dels = old.length - p; if (p === 0 && old[0] === SENT && old.length > 1) dels -= 1;
+  const now = performance.now(); lastKey = now;
+  for (let i = 0; i < dels; i++) wither(now);
+  for (const ch of cur.slice(p)) { if (ch === SENT) continue; if (ch.charCodeAt(0) === 10) { letters = []; layout(); } else add(ch, now); }
+  if (composing) iv = cur; else { inp.value = SENT; iv = SENT; }
+}
+inp.value = SENT;
+inp.addEventListener('input', inputDiff);
+inp.addEventListener('compositionstart', () => { composing = true; });
+inp.addEventListener('compositionend', () => { composing = false; setTimeout(inputDiff, 0); });
+const touch = matchMedia('(pointer: coarse)').matches;
+const app = document.getElementById('app');
+app.addEventListener('pointerdown', e => { if (!touch && e.pointerType === 'mouse') inp.focus({ preventScroll: true }); });
+app.addEventListener('click', e => { if (e.target === cv) inp.focus({ preventScroll: true }); });
+window.addEventListener('pointermove', e => { mx = e.clientX; my = e.clientY; });
+document.addEventListener('pointerleave', () => { mx = null; });
+window.addEventListener('pointerup', e => { if (e.pointerType && e.pointerType !== 'mouse') mx = null; });
+
+// ---------- palette + export ----------
+const palEl = document.getElementById('pal'), bar = document.getElementById('bar'), flEl = document.getElementById('fl');
+function regrow() { // replant every letter with the current filters, as a wave
+  const now = performance.now(); let i = 0;
+  for (const l of letters) { if (l.ch === ' ' || l.dead) continue; const rel = l.cut != null ? l.cut - l.birth : null;
+    gen(l); l.birth = l.tb = now + (i++) * 35; if (rel != null) { l.cut = l.birth + rel; genEnd(l, rel); } }
+}
+[['roses', 'Roses'], ['life', 'Life'], ['moss', 'Moss'], ['thorns', 'Thorns'], ['dark', 'Dark']].forEach(([key, label]) => {
+  const b = document.createElement('button'); b.className = 'fb'; b.textContent = label; b._k = key;
+  b.onclick = e => { e.stopPropagation(); ON[key] = !ON[key]; regrow(); skin(); if (!touch) inp.focus({ preventScroll: true }); };
+  flEl.appendChild(b);
+});
+PAL.forEach((p, i) => { const b = document.createElement('button'); b.className = 'sw'; b.title = b.ariaLabel = p[0]; b.innerHTML = '<i style="background:' + p[2] + '"></i>';
+  b.onclick = e => { e.stopPropagation(); pal = i; skin(); if (!touch) inp.focus({ preventScroll: true }); }; palEl.appendChild(b); });
+function skin() {
+  const p = PAL[pal], bg = BG(pal); document.body.style.background = bg; bar.style.color = p[5]; palEl.style.background = bg;
+  [...flEl.children].forEach(b => { const on = ON[b._k]; b.style.background = on ? p[5] : 'transparent'; b.style.color = on ? bg : 'inherit'; });
+  [...palEl.children].forEach((b, i) => { b.style.background = PAL[i][1]; b.style.border = '1.5px solid ' + (i === pal ? p[5] : PAL[i][1] === p[1] ? '#3A3A3A' : 'transparent'); b.style.transform = i === pal ? 'scale(1.1)' : ''; });
+}
+function savePNG() { paint(performance.now(), false); cv.toBlob(b => { if (!b) return; const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'garden.png'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }); }
+document.getElementById('png').onclick = e => { e.stopPropagation(); savePNG(); };
+
+// ---------- start ----------
+window.addEventListener('resize', resize);
+if (window.visualViewport) visualViewport.addEventListener('resize', resize);
+resize(); skin();
+if (document.fonts) document.fonts.load(`700 100px ${F}`).then(() => { cache = {}; layout(); }).catch(() => {});
+if (!touch) setTimeout(() => inp.focus({ preventScroll: true }), 50);
+frame();
+})();
+</script>
+</body></html>
