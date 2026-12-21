@@ -352,6 +352,7 @@ function wither(now) {
   last.dead = now; const pv = A[A.length - 2]; if (pv && pv.ch !== ' ') { pv.cut = null; pv.endEls = null; pv.tb = now; } layout();
 }
 window.addEventListener('keydown', e => {
+  if (e.isComposing || composing || e.keyCode === 229) return;
   if (e.metaKey || e.ctrlKey || e.altKey) { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); savePNG(); } return; }
   if (e.target && e.target.tagName === 'TEXTAREA') return;
   if (e.target && e.target.tagName === 'BUTTON' && (e.key === 'Enter' || e.key === ' ')) return;
@@ -363,12 +364,12 @@ window.addEventListener('keydown', e => {
 // phone keyboards often skip key events and write into the field: mirror it and apply the difference
 function inputDiff() {
   if (kd) { iv = composing ? inp.value : SENT; if (!composing) inp.value = SENT; return; }
-  const old = iv == null ? SENT : iv, cur = inp.value; let p = 0; while (p < old.length && p < cur.length && old[p] === cur[p]) p++;
+  const old = Array.from(iv == null ? SENT : iv), cur = Array.from(inp.value); let p = 0; while (p < old.length && p < cur.length && old[p] === cur[p]) p++;
   let dels = old.length - p; if (p === 0 && old[0] === SENT && old.length > 1) dels -= 1;
   const now = performance.now(); lastKey = now;
   for (let i = 0; i < dels; i++) wither(now);
   for (const ch of cur.slice(p)) { if (ch === SENT) continue; if (ch.charCodeAt(0) === 10) { letters = []; layout(); } else add(ch, now); }
-  if (composing) iv = cur; else { inp.value = SENT; iv = SENT; }
+  if (composing) iv = inp.value; else { inp.value = SENT; iv = SENT; }
 }
 inp.value = SENT;
 inp.addEventListener('input', inputDiff);
@@ -406,7 +407,7 @@ const panel = document.getElementById('panel'), ta = document.getElementById('ta
 let panelOpen = false;
 const curText = () => letters.filter(l => !l.dead).map(l => l.ch).join('');
 function setText(str) { // diff against what is on screen: keep shared start, wither the rest, grow the new tail
-  const cur = curText(), now = performance.now(); let p = 0;
+  const cur = Array.from(curText()), now = performance.now(); str = Array.from(str); let p = 0;
   while (p < cur.length && p < str.length && cur[p] === str[p]) p++;
   for (let i = 0; i < cur.length - p; i++) wither(now);
   for (const ch of str.slice(p)) add(ch, now);
